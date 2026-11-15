@@ -1,0 +1,57 @@
+{
+  "name": "discord-presence",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": { "openchamber": ">=2.7.1" },
+    "id": "discord-presence",
+    "name": "Discord Presence",
+    "icon": "assets/discord.svg",
+    "contributes": {
+      "service": {
+        "entry": "service/main.js",
+        "runtime": "host",
+        "keepRunning": true,
+        "permissions": {
+          "sockets": [
+            {
+              "id": "discord-ipc",
+              "candidates": {
+                "linux": [
+                  "/tmp/discord-ipc-0", "/tmp/discord-ipc-1", "/tmp/discord-ipc-2", "/tmp/discord-ipc-3", "/tmp/discord-ipc-4"
+                ],
+                "darwin": [
+                  "/tmp/discord-ipc-0", "/tmp/discord-ipc-1", "/tmp/discord-ipc-2", "/tmp/discord-ipc-3", "/tmp/discord-ipc-4"
+                ],
+                "win32": [
+                  "//./pipe/discord-ipc-0", "//./pipe/discord-ipc-1", "//./pipe/discord-ipc-2", "//./pipe/discord-ipc-3", "//./pipe/discord-ipc-4"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "panel": { "entry": "panel/index.html" },
+      "statusSection": {
+        "source": { "path": "/status", "interval": 5000 },
+        "title": "Discord"
+      },
+      "sessionEvents": {
+        "events": [
+          "turn-started",
+          "turn-finished",
+          "turn-failed",
+          "permission-asked",
+          "question-asked",
+          "session-created",
+          "session-archived",
+          "session-deleted"
+        ],
+        "content": true
+      }
+    }
+  },
+  "dependencies": { "@openchamber/sdk": "2.7.1" }
+}

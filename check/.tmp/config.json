@@ -1,8 +1,0 @@
-{
-  "appId": "123",
-  "enabled": true,
-  "detailsTemplate": "{{project}}",
-  "stateTemplate": "{{state}}",
-  "largeImage": "openchamber",
-  "largeText": "OpenChamber"
-}

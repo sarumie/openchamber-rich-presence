@@ -3,7 +3,7 @@
 Shows what OpenChamber is doing in Discord Rich Presence, over your local Discord desktop client.
 
 - **Work Status → Discord**: connection state, what Discord shows now, and a switch to pause presence.
-- **Rail panel**: Discord application ID, pause switch, session-title switch.
+- **Rail panel**: Discord application ID, pause switch, session-title switch, and a "hide in the background" switch.
 - **Session events**: `turn-started`, `turn-finished`, `turn-failed`, `permission-asked`, `question-asked`, `session-created`, `session-archived`, `session-deleted`.
 
 ## Setup
@@ -17,6 +17,12 @@ Discord shows `Working`, `Waiting for you`, `Needs your answer`, `Turn failed`, 
 Details line is the project folder; turn on "Show session title" to use the session title instead.
 
 Presence is kept per session, so a chat going idle never wipes a card for a chat still working. What shows is the most urgent state across your sessions (`Needs your answer` > `Turn failed` > `Working` > `Waiting for you` > `Idle`).
+
+## Background windows
+
+Presence hides while no OpenChamber window has focus and returns when you come back, so the card is only up while you are actually in the app. The timer is not restarted: Discord recomputes it from the original turn start, so it shows the true elapsed time.
+
+The service asks the OS which window is focused (Windows, every 500 ms) and matches its process name or title against OpenChamber, which covers the desktop app, a dev Electron run and a browser tab on the web app. Turn the switch off in the panel or in Work Status to keep presence up while OpenChamber sits in the background. If detection cannot run, presence stays visible.
 
 OpenChamber's event wire has no focus event: presence follows the most recent session event, not the chat on screen. Switching to an old chat with no new event keeps showing the previous session's project until something happens there.
 

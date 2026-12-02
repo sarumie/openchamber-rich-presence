@@ -12,6 +12,7 @@ import {
 type Config = {
   appId: string;
   enabled: boolean;
+  pauseWhenUnfocused: boolean;
   detailsTemplate: string;
   stateTemplate: string;
   connected: boolean;
@@ -43,6 +44,7 @@ const previewBox = box();
 const previewSeparatorBox = box();
 const separatorBox = box();
 const enabledBox = box();
+const focusBox = box();
 const hintBox = box();
 
 const banner = mountBanner(bannerBox, { tone: 'info', title: 'Loading…' });
@@ -107,6 +109,12 @@ const enabledSwitch = mountSwitch(enabledBox, {
   checked: true,
   onChange: (checked) => void save({ enabled: checked }),
 });
+const focusSwitch = mountSwitch(focusBox, {
+  label: 'Hide while OpenChamber is in the background',
+  description: 'Clears your Discord activity when no OpenChamber window has focus, and brings it back when you return.',
+  checked: true,
+  onChange: (checked) => void save({ pauseWhenUnfocused: checked }),
+});
 mountText(hintBox, {
   text: 'Your Discord friends see this. Turn it off from the Discord section in Work Status at any time.',
 });
@@ -161,6 +169,7 @@ const paint = () => {
   });
   previewSeparatorBox.style.display = state.appId ? '' : 'none';
   enabledSwitch.update({ checked: state.enabled });
+  focusSwitch.update({ checked: state.pauseWhenUnfocused });
   paintSave();
 };
 
@@ -220,6 +229,7 @@ host.onReady((context) => {
     previewBox,
     separatorBox,
     enabledBox,
+    focusBox,
     hintBox,
   );
   void load();

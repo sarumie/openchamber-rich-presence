@@ -232,12 +232,116 @@ var QUOTA_PROVIDER_IDLE_MS = 10 * 60000;
 // node_modules/@openchamber/sdk/dist/service-surface.js
 var SURFACE_CONTROLLERS = ["none", "agent", "user"];
 var CONTROLLERS = new Set(SURFACE_CONTROLLERS);
+// service/focus.ts
+import { spawn } from "node:child_process";
+var POLL_MS = 500;
+var SETTLE_MS = 500;
+var WINDOWS_SCRIPT = `
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class OcFocus {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+}
+"@
+$last = ''
+while ($true) {
+  $id = 0
+  [void][OcFocus]::GetWindowThreadProcessId([OcFocus]::GetForegroundWindow(), [ref]$id)
+  if (("" + $id) -ne $last) {
+    $p = Get-Process -Id $id -ErrorAction SilentlyContinue
+    $name = ''
+    $title = ''
+    if ($p) { $name = $p.ProcessName; $title = $p.MainWindowTitle }
+    Write-Output ("" + $id + [char]9 + $name + [char]9 + $title)
+    [Console]::Out.Flush()
+    $last = "" + $id
+  }
+  Start-Sleep -Milliseconds ${POLL_MS}
+}
+`;
+var HOST_PROCESS = /^(openchamber|electron)/i;
+var HOST_TITLE = /openchamber/i;
+var pinned = () => {
+  const raw = (process.env.OPENCHAMBER_SERVICE_FOCUS || "").toLowerCase();
+  if (raw === "on")
+    return true;
+  if (raw === "off")
+    return false;
+  return null;
+};
+var createFocusWatch = (onChange) => {
+  const fixed = pinned();
+  if (fixed !== null)
+    return { focused: () => fixed, stop: () => {} };
+  if (process.platform !== "win32")
+    return { focused: () => true, stop: () => {} };
+  const hostPid = process.ppid;
+  let current = true;
+  let timer = null;
+  let child = null;
+  const settle = (next) => {
+    if (next === current)
+      return;
+    current = next;
+    onChange(next);
+  };
+  const observe = (pid, name, title) => {
+    if (timer)
+      clearTimeout(timer);
+    const next = pid === hostPid || HOST_PROCESS.test(name) || HOST_TITLE.test(title);
+    timer = setTimeout(() => settle(next), SETTLE_MS);
+    timer.unref();
+  };
+  try {
+    child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_SCRIPT], {
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "ignore"]
+    });
+  } catch {
+    return { focused: () => true, stop: () => {} };
+  }
+  let rest = "";
+  child.stdout?.on("data", (chunk) => {
+    rest += chunk.toString("utf8");
+    const lines = rest.split(/\r?\n/);
+    rest = lines.pop() ?? "";
+    for (const line of lines) {
+      const [pid, name, title] = line.split("\t");
+      if (pid)
+        observe(Number(pid), name ?? "", title ?? "");
+    }
+  });
+  child.on("error", () => {
+    if (timer)
+      clearTimeout(timer);
+    settle(true);
+  });
+  child.on("exit", () => {
+    if (timer)
+      clearTimeout(timer);
+    settle(true);
+  });
+  return {
+    focused: () => current,
+    stop: () => {
+      if (timer)
+        clearTimeout(timer);
+      child?.removeAllListeners();
+      child?.kill();
+      child = null;
+    }
+  };
+};
+
 // service/main.ts
 var DATA_DIR = process.env.OPENCHAMBER_SERVICE_DATA_DIR || os.tmpdir();
 var CONFIG_FILE = path.join(DATA_DIR, "config.json");
 var DEFAULTS = {
   appId: "",
   enabled: true,
+  pauseWhenUnfocused: true,
   detailsTemplate: "{{project}}",
   stateTemplate: "{{state}}",
   largeImage: "openchamber",
@@ -276,6 +380,7 @@ var sessions = new Map;
 var RANK = { question: 5, failed: 4, working: 3, waiting: 2, idle: 1 };
 var presence = EMPTY_PRESENCE;
 var idleTimer = null;
+var focus = createFocusWatch(() => pushActivity());
 var refreshPresence = () => {
   let best = EMPTY_PRESENCE;
   for (const candidate of sessions.values())
@@ -380,6 +485,8 @@ var send = (op, payload) => {
 };
 var activityFor = () => {
   if (!config.enabled || !config.appId)
+    return null;
+  if (config.pauseWhenUnfocused && !focus.focused())
     return null;
   const vars = templateVars();
   const details = fillTemplate(config.detailsTemplate, vars) || vars.project || vars.app;
@@ -550,6 +657,12 @@ var onSessionEvent = (body) => {
 };
 var statusView = () => {
   const rows = [];
+  const focusSwitch = {
+    kind: "switch",
+    id: "pause-when-unfocused",
+    label: "Hide in background",
+    checked: config.pauseWhenUnfocused
+  };
   const linkTone = !config.appId ? "muted" : connected ? "success" : "error";
   const linkText = !config.appId ? "No application ID" : connected ? "Connected" : lastError || "Not connected";
   rows.push({
@@ -561,7 +674,15 @@ var statusView = () => {
     actions: [{ kind: "switch", id: "enabled", label: "Show presence", checked: config.enabled }]
   });
   if (!config.enabled) {
-    rows.push({ kind: "line", id: "presence", label: "Paused", dot: "muted" });
+    rows.push({ kind: "line", id: "presence", label: "Paused", dot: "muted", actions: [focusSwitch] });
+  } else if (config.pauseWhenUnfocused && !focus.focused()) {
+    rows.push({
+      kind: "line",
+      id: "presence",
+      label: "Hidden — window not focused",
+      dot: "muted",
+      actions: [focusSwitch]
+    });
   } else {
     const vars = templateVars();
     const details = fillTemplate(config.detailsTemplate, vars) || vars.project || vars.app;
@@ -570,7 +691,8 @@ var statusView = () => {
       kind: "line",
       id: "presence",
       label: `${details} — ${state}`.slice(0, 60),
-      dot: connected ? "success" : "muted"
+      dot: connected ? "success" : "muted",
+      actions: [focusSwitch]
     });
   }
   if (!config.appId) {
@@ -603,6 +725,12 @@ var statusAction = (body) => {
     pushActivity();
     return { status: 200, payload: {} };
   }
+  if (parsed.id === "pause-when-unfocused") {
+    config = { ...config, pauseWhenUnfocused: parsed.value !== "off" };
+    writeConfig(config);
+    pushActivity();
+    return { status: 200, payload: {} };
+  }
   return { status: 400, payload: { message: "Unknown control" } };
 };
 var token = process.env.OPENCHAMBER_SERVICE_TOKEN;
@@ -621,6 +749,7 @@ var routes = {
           ...config,
           ...typeof next.appId === "string" ? { appId: next.appId.trim() } : {},
           ...typeof next.enabled === "boolean" ? { enabled: next.enabled } : {},
+          ...typeof next.pauseWhenUnfocused === "boolean" ? { pauseWhenUnfocused: next.pauseWhenUnfocused } : {},
           ...typeof next.detailsTemplate === "string" ? { detailsTemplate: next.detailsTemplate.slice(0, 128) } : {},
           ...typeof next.stateTemplate === "string" ? { stateTemplate: next.stateTemplate.slice(0, 128) } : {}
         };
@@ -644,6 +773,7 @@ var routes = {
         ...config,
         connected,
         lastError,
+        focused: focus.focused(),
         variables: VARIABLES,
         preview: {
           details: fillTemplate(config.detailsTemplate, templateVars()),
@@ -691,6 +821,7 @@ var tick = setInterval(() => {
 tick.unref();
 ensureConnected();
 var shutdown = () => {
+  focus.stop();
   if (connected)
     send(1, { cmd: "SET_ACTIVITY", args: { pid: process.pid, activity: null }, nonce: randomUUID() });
   setTimeout(() => process.exit(0), 100);

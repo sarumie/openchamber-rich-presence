@@ -5,10 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { readSessionEventRequest, SESSION_EVENTS_PATH } from '@openchamber/sdk';
+import { createFocusWatch } from './focus.ts';
 
 type Config = {
   appId: string;
   enabled: boolean;
+  pauseWhenUnfocused: boolean;
   detailsTemplate: string;
   stateTemplate: string;
   largeImage: string;
@@ -21,6 +23,7 @@ const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 const DEFAULTS: Config = {
   appId: '',
   enabled: true,
+  pauseWhenUnfocused: true,
   detailsTemplate: '{{project}}',
   stateTemplate: '{{state}}',
   largeImage: 'openchamber',
@@ -79,6 +82,9 @@ const sessions = new Map<string, Presence>();
 const RANK: Record<Presence['kind'], number> = { question: 5, failed: 4, working: 3, waiting: 2, idle: 1 };
 let presence: Presence = EMPTY_PRESENCE;
 let idleTimer: NodeJS.Timeout | null = null;
+
+/** Recent focus of the app window; a change pushes the card again or clears it. */
+const focus = createFocusWatch(() => pushActivity());
 
 /** Any session going idle must not clear the card of the one still working. */
 const refreshPresence = () => {
@@ -202,6 +208,8 @@ const send = (op: number, payload: unknown) => {
 
 const activityFor = () => {
   if (!config.enabled || !config.appId) return null;
+  // no focused window: Discord shows nothing rather than a card nobody is looking at
+  if (config.pauseWhenUnfocused && !focus.focused()) return null;
   const vars = templateVars();
   const details = fillTemplate(config.detailsTemplate, vars) || vars.project || vars.app;
   const state = fillTemplate(config.stateTemplate, vars) || STATE_TEXT[presence.kind];
@@ -382,6 +390,13 @@ const onSessionEvent = (body: string): { status: number; payload: unknown } => {
 const statusView = () => {
   const rows: unknown[] = [];
 
+  const focusSwitch = {
+    kind: 'switch',
+    id: 'pause-when-unfocused',
+    label: 'Hide in background',
+    checked: config.pauseWhenUnfocused,
+  };
+
   const linkTone = !config.appId ? 'muted' : connected ? 'success' : 'error';
   const linkText = !config.appId ? 'No application ID' : connected ? 'Connected' : lastError || 'Not connected';
   rows.push({
@@ -394,7 +409,15 @@ const statusView = () => {
   });
 
   if (!config.enabled) {
-    rows.push({ kind: 'line', id: 'presence', label: 'Paused', dot: 'muted' });
+    rows.push({ kind: 'line', id: 'presence', label: 'Paused', dot: 'muted', actions: [focusSwitch] });
+  } else if (config.pauseWhenUnfocused && !focus.focused()) {
+    rows.push({
+      kind: 'line',
+      id: 'presence',
+      label: 'Hidden — window not focused',
+      dot: 'muted',
+      actions: [focusSwitch],
+    });
   } else {
     const vars = templateVars();
     const details = fillTemplate(config.detailsTemplate, vars) || vars.project || vars.app;
@@ -404,6 +427,7 @@ const statusView = () => {
       id: 'presence',
       label: `${details} — ${state}`.slice(0, 60),
       dot: connected ? 'success' : 'muted',
+      actions: [focusSwitch],
     });
   }
 
@@ -439,6 +463,12 @@ const statusAction = (body: string) => {
     pushActivity();
     return { status: 200, payload: {} };
   }
+  if (parsed.id === 'pause-when-unfocused') {
+    config = { ...config, pauseWhenUnfocused: parsed.value !== 'off' };
+    writeConfig(config);
+    pushActivity();
+    return { status: 200, payload: {} };
+  }
   return { status: 400, payload: { message: 'Unknown control' } };
 };
 
@@ -460,6 +490,7 @@ const routes: Record<string, (body: string) => { status: number; payload: unknow
           ...config,
           ...(typeof next.appId === 'string' ? { appId: next.appId.trim() } : {}),
           ...(typeof next.enabled === 'boolean' ? { enabled: next.enabled } : {}),
+          ...(typeof next.pauseWhenUnfocused === 'boolean' ? { pauseWhenUnfocused: next.pauseWhenUnfocused } : {}),
           ...(typeof next.detailsTemplate === 'string' ? { detailsTemplate: next.detailsTemplate.slice(0, 128) } : {}),
           ...(typeof next.stateTemplate === 'string' ? { stateTemplate: next.stateTemplate.slice(0, 128) } : {}),
         };
@@ -480,6 +511,7 @@ const routes: Record<string, (body: string) => { status: number; payload: unknow
         ...config,
         connected,
         lastError,
+        focused: focus.focused(),
         variables: VARIABLES,
         preview: {
           details: fillTemplate(config.detailsTemplate, templateVars()),
@@ -532,6 +564,7 @@ tick.unref();
 void ensureConnected();
 
 const shutdown = () => {
+  focus.stop();
   if (connected) send(1, { cmd: 'SET_ACTIVITY', args: { pid: process.pid, activity: null }, nonce: randomUUID() });
   setTimeout(() => process.exit(0), 100);
 };

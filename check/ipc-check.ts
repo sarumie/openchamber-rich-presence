@@ -77,6 +77,7 @@ const service = spawn(process.execPath, [path.join(import.meta.dir, '..', 'servi
     OPENCHAMBER_SERVICE_TOKEN: TOKEN,
     OPENCHAMBER_SERVICE_DATA_DIR: path.join(import.meta.dir, '.tmp'),
     OPENCHAMBER_SERVICE_SOCKETS: JSON.stringify({ 'discord-ipc': PIPE }),
+    OPENCHAMBER_SERVICE_FOCUS: 'on',
   },
   stdio: 'inherit',
 });
@@ -204,6 +205,63 @@ try {
   await Bun.sleep(250);
   if (frames.at(-1)?.args?.activity === null) throw new Error('emptying every session cleared the card');
   console.log('ok last session gone keeps an Idle card');
+
+  // focus gate: the window loses focus, presence clears, and comes back when it returns
+  const seen = frames.length;
+  service.kill();
+  await Bun.sleep(200);
+  const FOCUS_PORT = PORT + 1;
+  const focusData = path.join(import.meta.dir, '.tmp-focus');
+  fs.rmSync(path.join(focusData, 'config.json'), { force: true });
+  const focused = spawn(process.execPath, [path.join(import.meta.dir, '..', 'service', 'main.js')], {
+    env: {
+      ...process.env,
+      OPENCHAMBER_SERVICE_PORT: String(FOCUS_PORT),
+      OPENCHAMBER_SERVICE_TOKEN: TOKEN,
+      OPENCHAMBER_SERVICE_DATA_DIR: focusData,
+      OPENCHAMBER_SERVICE_SOCKETS: JSON.stringify({ 'discord-ipc': PIPE }),
+      OPENCHAMBER_SERVICE_FOCUS: 'off',
+    },
+    stdio: 'inherit',
+  });
+  const focusCall = async (p: string, body?: string) =>
+    fetch(`http://127.0.0.1:${FOCUS_PORT}${p}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
+      ...(body === undefined ? {} : { body }),
+    }).then((r) => r.json());
+  try {
+    await waitFor(async () => {
+      try {
+        await fetch(`http://127.0.0.1:${FOCUS_PORT}/health`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+        return true;
+      } catch {
+        return false;
+      }
+    }, 'focus service health');
+    await focusCall('/config', JSON.stringify({ appId: '123' }));
+    await waitFor(() => frames.slice(seen).some((f) => f.args?.activity === null), 'card cleared while unfocused');
+    console.log('ok unfocused window clears the card');
+
+    const hidden = await focusCall('/status');
+    checkStatus(hidden, 'unfocused');
+    if (!/not focused/.test(hidden.rows[1]?.label ?? '')) throw new Error(`status hides the reason: ${JSON.stringify(hidden.rows)}`);
+    console.log('ok status names the focus reason');
+
+    await focusCall('/config', JSON.stringify({ pauseWhenUnfocused: false }));
+    await waitFor(() => frames.slice(seen).at(-1)?.args?.activity?.state === 'Idle', 'card back with the gate off');
+    console.log('ok gate off keeps presence while unfocused');
+
+    // the same gate from the Work Status row, where the panel is not open
+    await focusCall('/status', JSON.stringify({ id: 'pause-when-unfocused', value: 'on' }));
+    await waitFor(() => frames.slice(seen).at(-1)?.args?.activity === null, 'status switch hides the card');
+    const gated = await focusCall('/status');
+    checkStatus(gated, 'status switch');
+    if (gated.rows[1]?.actions?.[0]?.checked !== true) throw new Error('status switch does not read back as on');
+    console.log('ok status switch turns the gate on');
+  } finally {
+    focused.kill();
+  }
 
   console.log('\nall checks passed');
 } finally {

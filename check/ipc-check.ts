@@ -252,13 +252,14 @@ try {
     await waitFor(() => frames.slice(seen).at(-1)?.args?.activity?.state === 'Idle', 'card back with the gate off');
     console.log('ok gate off keeps presence while unfocused');
 
-    // the same gate from the Work Status row, where the panel is not open
-    await focusCall('/status', JSON.stringify({ id: 'pause-when-unfocused', value: 'on' }));
-    await waitFor(() => frames.slice(seen).at(-1)?.args?.activity === null, 'status switch hides the card');
+    // the gate lives in the rail panel only: the Work Status rows carry no switch for it
     const gated = await focusCall('/status');
-    checkStatus(gated, 'status switch');
-    if (gated.rows[1]?.actions?.[0]?.checked !== true) throw new Error('status switch does not read back as on');
-    console.log('ok status switch turns the gate on');
+    checkStatus(gated, 'status rows');
+    const switches = gated.rows.flatMap((row: any) => row.actions ?? []).filter((action: any) => action.kind === 'switch');
+    if (switches.length !== 1 || switches[0].id !== 'enabled') {
+      throw new Error(`status offers switches other than presence: ${JSON.stringify(switches)}`);
+    }
+    console.log('ok status offers only the presence switch');
   } finally {
     focused.kill();
   }

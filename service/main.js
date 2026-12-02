@@ -657,12 +657,6 @@ var onSessionEvent = (body) => {
 };
 var statusView = () => {
   const rows = [];
-  const focusSwitch = {
-    kind: "switch",
-    id: "pause-when-unfocused",
-    label: "Hide in background",
-    checked: config.pauseWhenUnfocused
-  };
   const linkTone = !config.appId ? "muted" : connected ? "success" : "error";
   const linkText = !config.appId ? "No application ID" : connected ? "Connected" : lastError || "Not connected";
   rows.push({
@@ -674,14 +668,13 @@ var statusView = () => {
     actions: [{ kind: "switch", id: "enabled", label: "Show presence", checked: config.enabled }]
   });
   if (!config.enabled) {
-    rows.push({ kind: "line", id: "presence", label: "Paused", dot: "muted", actions: [focusSwitch] });
+    rows.push({ kind: "line", id: "presence", label: "Paused", dot: "muted" });
   } else if (config.pauseWhenUnfocused && !focus.focused()) {
     rows.push({
       kind: "line",
       id: "presence",
       label: "Hidden — window not focused",
-      dot: "muted",
-      actions: [focusSwitch]
+      dot: "muted"
     });
   } else {
     const vars = templateVars();
@@ -691,8 +684,7 @@ var statusView = () => {
       kind: "line",
       id: "presence",
       label: `${details} — ${state}`.slice(0, 60),
-      dot: connected ? "success" : "muted",
-      actions: [focusSwitch]
+      dot: connected ? "success" : "muted"
     });
   }
   if (!config.appId) {
@@ -721,12 +713,6 @@ var statusAction = (body) => {
   }
   if (parsed.id === "enabled") {
     config = { ...config, enabled: parsed.value !== "off" };
-    writeConfig(config);
-    pushActivity();
-    return { status: 200, payload: {} };
-  }
-  if (parsed.id === "pause-when-unfocused") {
-    config = { ...config, pauseWhenUnfocused: parsed.value !== "off" };
     writeConfig(config);
     pushActivity();
     return { status: 200, payload: {} };
